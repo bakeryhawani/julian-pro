@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Deriv Consecutive DigitDiff Bot</title>
+
+<style>
+body {
+  font-family: 'Segoe UI', sans-serif;
+  background: #0d1117;
+  color: #e6edf3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 1rem;
+}
+.panel {
+  background: #161b22;
+  border-radius: 12px;
+  padding: 1.5rem;
+  margin: 10px;
+  width: 95%;
+  max-width: 900px;
+  border: 1px solid #30363d;
+}
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 1rem;
+  text-align: center;
+}
+.stat-box {
+  background: #0d1117;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #30363d;
+}
+.log {
+  height: 260px;
+  overflow-y: auto;
+  font-family: 'Courier New', monospace;
+  font-size: 0.85rem;
+  background: #0c0f13;
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+}
+input, button {
+  background: #21262d;
+  color: #e6edf3;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin: 5px;
+}
+button#startBtn {
+  background: #238636;
+  color: white;
+  font-weight: bold;
+  cursor: pointer;
+}
+button#stopBtn {
+  background: #da3633;
+  color: white;
+  cursor: pointer;
+}
+.highlight {
+  color: #58a6ff;
+  font-weight: bold;
+}
+</style>
+</head>
+
+<body>
+
+<h1>🧠 Consecutive Digit → DigitDiff Bot</h1>
+
+<div class="panel">
+  <label>API Token:</label>
+  <input type="password" id="token" size="30" />
+  <br>
+  <label>Base Stake ($):</label>
+  <input type="number" id="baseStake" value="1" step="0.01" />
+  <label>Martingale Stake ($):</label>
+  <input type="number" id="martingaleStake" value="13" step="0.01" />
+  <br>
+  <button id="startBtn">START BOT</button>
+  <button id="stopBtn">STOP</button>
+</div>
+
+<div class="panel">
+  <div class="status-grid">
+    <div class="stat-box">Profit: <span id="pl" class="highlight">0.00</span></div>
+    <div class="stat-box">Wins: <span id="won" style="color:#3fb950">0</span></div>
+    <div class="stat-box">Losses: <span id="lost" style="color:#f85149">0</span></div>
+  </div>
+  <div class="log" id="log"></div>
+</div>
+
+<script>
+let ws, running = false;
+let token, baseStake, martingaleStake;
+let pl = 0, wins = 0, losses = 0;
+let lastTradeWon = true;
+
+let lastDigit = null;
+let streakCount = 0;
+let tradedOnSequence = false;
+let digitHistory = [];
+
+function log(msg) {
+  const div = document.createElement('div');
+  div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  logBox.appendChild(div);
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+function updateUI() {
+  plBox.textContent = pl.toFixed(2);
+  wonBox.textContent = wins;
+  lostBox.textContent = losses;
+}
+
+function connect() {
+  ws = new WebSocket('wss://ws.binaryws.com/websockets/v3?app_id=1089');
+
+  ws.onopen = () => ws.send(JSON.stringify({ authorize: token }));
+
+  ws.onmessage = e => {
+    const data = JSON.parse(e.data);
+
+    if (data.msg_type === 'authorize') {
+      log('Authorized.');
+      ws.send(JSON.stringify({ ticks: '1HZ100V', subscribe: 1 }));
+    }
+
+    if (data.msg_type === 'tick') handleTick(data.tick.quote);
+
+    if (data.msg_type === 'proposal')
+      ws.send(JSON.stringify({ buy: data.proposal.id, price: data.proposal.ask_price }));
+
+    if (data.msg_type === 'buy')
+      ws.send(JSON.stringify({
+        proposal_open_contract: 1,
+        contract_id: data.buy.contract_id,
+        subscribe: 1
+      }));
+
+    if (data.msg_type === 'proposal_open_contract') handleResult(data.proposal_open_contract);
+  };
+}
+
+function handleTick(price) {
+  const digit = Number(String(price).slice(-1));
+
+  digitHistory.push(digit);
+  if (digitHistory.length > 10) digitHistory.shift();
+
+  log(`Tick digit: ${digit} | History: ${digitHistory.join(',')}`);
+
+  if (digit === lastDigit) {
+    streakCount++;
+  } else {
+    if (streakCount >= 2 && !tradedOnSequence) {
+      placeTrade(digit);
+      tradedOnSequence = true;
+    }
+    streakCount = 1;
+    tradedOnSequence = false;
+  }
+
+  lastDigit = digit;
+}
+
+function placeTrade(differDigit) {
+  const stake = lastTradeWon ? baseStake : martingaleStake;
+  log(`🔥 Pattern confirmed → DIGITDIFF ${differDigit} | Stake: ${stake}`);
+
+  ws.send(JSON.stringify({
+    proposal: 1,
+    amount: stake,
+    basis: 'stake',
+    contract_type: 'DIGITDIFF',
+    currency: 'USD',
+    duration: 1,
+    duration_unit: 't',
+    symbol: '1HZ100V',
+    barrier: differDigit
+  }));
+}
+
+function handleResult(poc) {
+  if (!poc.is_expired) return;
+
+  const profit = Number(poc.profit);
+  pl += profit;
+
+  if (profit > 0) {
+    wins++;
+    lastTradeWon = true;
+    log(`✔️ WIN +${profit.toFixed(2)}`);
+  } else {
+    losses++;
+    lastTradeWon = false;
+    log(`❌ LOSS ${profit.toFixed(2)} → Martingale next`);
+  }
+
+  updateUI();
+  ws.send(JSON.stringify({ forget: poc.id }));
+}
+
+startBtn.onclick = () => {
+  token = tokenInput.value.trim();
+  if (!token || running) return;
+  baseStake = +baseStakeInput.value;
+  martingaleStake = +martingaleStakeInput.value;
+  running = true;
+  connect();
+  log('Bot started.');
+};
+
+stopBtn.onclick = () => {
+  running = false;
+  if (ws) ws.close();
+  log('Bot stopped.');
+};
+
+const logBox = document.getElementById('log');
+const plBox = document.getElementById('pl');
+const wonBox = document.getElementById('won');
+const lostBox = document.getElementById('lost');
+const tokenInput = document.getElementById('token');
+const baseStakeInput = document.getElementById('baseStake');
+const martingaleStakeInput = document.getElementById('martingaleStake');
+</script>
+
+</body>
+</html>
